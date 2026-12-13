@@ -1,14 +1,12 @@
-# NASflow / NAS 触控状态屏
+# NASflow · NAS 触控状态屏
 
-中文：这是一个面向 Waveshare ESP32-S3-Touch-LCD-5B 的 NAS 状态屏项目。硬件端使用 ESP-IDF + LVGL，NAS 端使用 Docker Agent 采集只读系统信息，并通过 HTTP JSON API 提供给 ESP32-S3。
+把一块微雪 ESP32-S3-Touch-LCD-5B 放在桌上，左右滑动就能看 NAS 的负载、磁盘温度、网络流量和容器状态。NAS 上的 Agent 负责采集，屏幕通过 Wi-Fi 获取数据。改 NAS 地址和刷新间隔用浏览器就行，不需要重新烧录。
 
-English: This project builds a NAS telemetry touch display for the Waveshare ESP32-S3-Touch-LCD-5B. The firmware uses ESP-IDF + LVGL, while a read-only Docker Agent on the NAS exports telemetry through an HTTP JSON API.
+**先分清两个地址**：NAS 的 `8088` 端口提供数据接口；开发板的 `80` 端口打开配置页。两者都只应在可信内网中使用。
 
-## Current Status / 当前状态
+NASflow displays NAS metrics on a Waveshare ESP32-S3-Touch-LCD-5B. A Docker agent serves metrics on the NAS; the ESP32 hosts its own settings page. See [Quick Start](#setup) for both devices.
 
-中文：项目已构建通过并烧录到 COM6 的 ESP32-S3-Touch-LCD-5B。固件通过 Wi-Fi 轮询 NAS Docker Agent 的 `/api/v1/status`，以彩色手绘风 7 页触控界面展示 NAS 状态；所有页面使用 `image/1.png` 直接转换为 1024×534 RGB565 二进制嵌入的背景。配置入口改为 ESP 自带 Web 后台，屏幕端只负责展示后台地址和运行状态。Agent 端采用零挂载架构（pid:host + nsenter），无需在极空间上挂载主机卷。
-
-English: The project builds successfully and has been flashed to the ESP32-S3-Touch-LCD-5B on COM6. The firmware polls the NAS Docker Agent `/api/v1/status` over Wi-Fi and renders a colorful hand-drawn 7-page touch UI. All pages share a single full-resolution 1024×534 background converted directly from `image/1.png` and embedded as an RGB565 binary. Settings are handled by the ESP-hosted Web backend; the screen only shows the backend URL and runtime state. The Agent uses a zero-mount architecture (pid:host + nsenter), requiring no host volume mounts on ZSpace.
+> **部署前请确认权限**：[示例 Compose](agent/docker-compose.example.yml) 使用特权容器、宿主机网络和 PID 命名空间，并挂载 Docker socket。采集逻辑以读取为目的，但容器权限不止于读取。`:ro` 不能限制 Docker API 的可用操作。示例默认监听所有网卡且未配置令牌，请限制访问来源，不要转发到公网。
 
 ## Target Hardware / 目标硬件
 
@@ -21,7 +19,7 @@ English: The project builds successfully and has been flashed to the ESP32-S3-To
 | Screen / 屏幕 | 5 inch capacitive touch, 1024 x 600 |
 | LCD | 16-bit RGB |
 | Touch / 触控 | GT911 over I2C |
-| Flash port / 烧录端口 | COM6 |
+| Flash port / 烧录端口 | COM6（示例，请换成实际串口） |
 
 References / 参考资料：
 
@@ -45,7 +43,7 @@ ESP32-S3-Touch-LCD-5B
 NAS Docker Agent
   FastAPI service
   Read-only host metrics collectors via nsenter
-  Zero-mount architecture (pid:host + privileged)
+  Host network and PID namespace, privileged container, Docker socket bind mount
   SMART / NVMe / mdraid / Docker socket adapters
   GET /api/v1/health
   GET /api/v1/status
@@ -75,37 +73,46 @@ NAS Docker Agent
 | `docs/NAS_DOCKER_AGENT_DEV.md` | Docker 端开发文档 | Docker Agent development guide |
 | `docs/ZSPACE_TARGET_NOTES.md` | 极空间实机只读探测记录 | Read-only ZSpace target notes |
 
-## Quick Start / 快速开始
+<a id="setup"></a>
+## 快速开始 / Quick Start
 
-中文：
+### 1. 在 NAS 上启动 Agent
 
-1. 在 NAS 上使用 `agent/docker-compose.example.yml` 部署 Agent（零挂载架构，默认端口 `8088`，无需 token）。
-2. 在 `firmware` 中运行 `idf.py menuconfig`，填写 Wi-Fi SSID 和密码。
-3. 构建并烧录：`idf.py -p COM6 build flash`。
-4. 设备连上 Wi-Fi 后，在屏幕"后台"页查看 ESP 地址，打开 `http://{ESP_IP}/` 配置 NAS 主机名/IP、端口、可选 token 和轮询间隔，也可以用"测试连接"检查 NAS Agent 健康接口。
-5. 设备会轮询 `http://{NAS_IP}:8088/api/v1/status` 并用左右滑动分页显示。
+在装有 Docker Compose 的 NAS 上，从仓库根目录执行：
 
-English:
+```sh
+docker compose -f agent/docker-compose.example.yml up -d
+docker compose -f agent/docker-compose.example.yml ps
+```
 
-1. Deploy `agent/docker-compose.example.yml` on the NAS (zero-mount architecture, default port `8088`, no token required).
-2. Run `idf.py menuconfig` in `firmware` and set Wi-Fi SSID and password.
-3. Build and flash with `idf.py -p COM6 build flash`.
-4. After Wi-Fi connects, read the ESP address from the screen's Backend page and open `http://{ESP_IP}/` to configure the NAS hostname/IP, port, optional token, and polling interval. The Connection Test checks the NAS Agent health endpoint from the ESP itself.
-5. The device polls `http://{NAS_IP}:8088/api/v1/status` and presents metrics across swipeable pages.
+在同一局域网打开 `http://NAS的IP:8088/api/v1/health`。能收到健康检查响应后，再看 `/api/v1/status` 是否返回状态数据。若无法访问，先检查 NAS 防火墙和端口占用。
+
+### 2. 给开发板烧录固件
+
+在安装并激活 ESP-IDF 的电脑上，从仓库根目录进入固件目录。参考环境为 ESP-IDF v6.0.1 和 LVGL v8.4。下面的 `COM6` 只是示例。
+
+```sh
+cd firmware
+idf.py menuconfig
+```
+
+填好 Wi-Fi 名称和密码，保存退出，再执行：
+
+```sh
+idf.py -p COM6 build flash
+```
+
+### 3. 让屏幕连接 NAS
+
+在屏幕「后台」页找到开发板的 IP，用浏览器打开 `http://开发板的IP/`。填入 NAS 主机名或 IP、端口（默认 `8088`）和轮询间隔（1–60 秒）。Agent 若启用了令牌，两端要保持一致。点击「测试连接」，确认开发板本身能访问健康检查接口，再左右滑动查看数据。
+
+**English:** Review the privileged Compose configuration before starting the agent. It uses host networking, host PID access and a Docker socket mount. Keep both endpoints on a trusted LAN. Run the commands above on the NAS and your ESP-IDF workstation respectively. Set Wi-Fi credentials in menuconfig and replace COM6 with the actual port. Open the ESP address shown on the Backend page, enter the NAS address, port and optional token, then test the connection.
 
 ## Power Telemetry / 电源检测
 
 中文：右上角已经加入电源状态胶囊，可显示电量百分比、充电状态和当前供电来源。Waveshare ESP32-S3-Touch-LCD-5B 默认原理图没有把 VBAT、CHG/DONE、VBUS 检测信号接到 ESP32-S3 的 ADC/GPIO，因此未加硬件采样线时会显示“电量 -- 未知”，不会伪造数值。若后续把 VBAT 分压、CHG、DONE 或 VBUS 检测线接到空闲 GPIO，可在 `idf.py menuconfig > NASflow > Power telemetry` 填入引脚和分压比例启用真实读取。
 
 English: A power capsule has been added to the top-right header to show battery percentage, charge state, and USB/battery power source. The default Waveshare ESP32-S3-Touch-LCD-5B schematic does not route VBAT, CHG/DONE, or VBUS sense signals to ESP32-S3 ADC/GPIO pins, so without extra sense wiring it shows `电量 -- 未知` instead of fabricating values. If VBAT divider, CHG, DONE, or VBUS detect lines are later wired to spare GPIOs, configure them in `idf.py menuconfig > NASflow > Power telemetry` to enable real readings.
-
-## Safety Boundary / 安全边界
-
-中文：NAS 探测和 Agent 设计都以只读为原则。Agent 通过 nsenter 借道宿主机 namespace 读取 `/proc`、`/sys`、挂载点、SMART、mdraid、Docker socket 等信息，不修改 NAS 文件、服务或配置。不挂载任何主机卷。
-
-English: The NAS probe and Agent design are read-only by default. The Agent uses nsenter to read `/proc`, `/sys`, mount points, SMART, mdraid, and Docker socket data from the host namespace without modifying NAS files, services, or configuration. No host volumes are mounted.
-
----
 
 ## 📄 许可证 / License
 
